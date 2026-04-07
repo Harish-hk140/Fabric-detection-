@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>FabricScan — Defect Detection</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;600;700;900&family=Share+Tech+Mono&display=swap');
+
+:root {
+  --bg: #030508;
+  --panel: #080c12;
+  --border: #0f1a2a;
+  --cyan: #00f5d4;
+  --red: #ff2d55;
+  --amber: #ffbe0b;
+  --blue: #0077ff;
+  --text: #a8c4d8;
+  --dim: #2a3f55;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Share Tech Mono', monospace;
+  min-height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Scanline overlay */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0,0,0,0.08) 2px,
+    rgba(0,0,0,0.08) 4px
+  );
+  pointer-events: none;
+  z-index: 1000;
+}
+
+/* ── HEADER ─────────────────────── */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(8,12,18,0.95);
+  backdrop-filter: blur(10px);
+  z-index: 100;
+  flex-shrink: 0;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.logo-mark {
+  width: 36px; height: 36px;
+  border: 2px solid var(--cyan);
+  border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px;
+  box-shadow: 0 0 12px rgba(0,245,212,0.3);
+}
+
+.logo-text {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  color: #fff;
+  letter-spacing: 2px;
+}
+.logo-text span { color: var(--cyan); }
+
+.header-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--dim);
+}
+.status-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--dim);
+  transition: background 0.3s, box-shadow 0.3s;
+}
+.status-dot.live {
+  background: var(--cyan);
+  box-shadow: 0 0 8px var(--cyan);
+  animation: pulse-dot 1.5s ease-in-out infinite;
+}
+@keyframes pulse-dot {
+  0%,100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+/* ── MAIN LAYOUT ────────────────── */
+.layout {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  gap: 0;
+}
+
+/* ── CAMERA VIEWPORT ────────────── */
+.camera-section {
+  flex: 1;
+  position: relative;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+#video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+#canvas { display: none; }
+
+/* Corner brackets */
+.corner {
+  position: absolute;
+  width: 40px; height: 40px;
+  border-color: var(--cyan);
+  border-style: solid;
+  opacity: 0.8;
+  z-index: 10;
+}
+.corner-tl { top: 20px; left: 20px; border-width: 2px 0 0 2px; }
+.corner-tr { top: 20px; right: 20px; border-width: 2px 2px 0 0; }
+.corner-bl { bottom: 20px; left: 20px; border-width: 0 0 2px 2px; }
+.corner-br { bottom: 20px; right: 20px; border-width: 0 2px 2px 0; }
+
+/* Scan line animation */
+.scan-line {
+  position: absolute;
+  left: 0; right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, var(--cyan), rgba(0,245,212,0.6), var(--cyan), transparent);
+  box-shadow: 0 0 20px var(--cyan), 0 0 40px rgba(0,245,212,0.4);
+  z-index: 15;
+  top: 0;
+  display: none;
+}
+
+.scan-line.active {
+  display: block;
+  animation: scan-move 2s ease-in-out infinite;
+}
+
+@keyframes scan-move {
+  0%   { top: 5%; opacity: 0; }
+  5%   { opacity: 1; }
+  95%  { opacity: 1; }
+  100% { top: 95%; opacity: 0; }
+}
+
+/* Grid overlay on camera */
+.cam-grid {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  opacity: 0;
+  background-image:
+    linear-gradient(rgba(0,245,212,0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,245,212,0.06) 1px, transparent 1px);
+  background-size: 40px 40px;
+  transition: opacity 0.5s;
+}
+.cam-grid.show { opacity: 1; }
+
+/* Defect overlay highlights */
+.defect-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+
+/* Camera placeholder */
+.cam-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  z-index: 20;
+  background: var(--bg);
+}
+
+.cam-placeholder .icon { font-size: 72px; opacity: 0.3; }
+.cam-placeholder .msg {
+  font-size: 14px;
+  color: var(--dim);
+  letter-spacing: 2px;
+  text-align: center;
+  line-height: 1.8;
+}
+
+.btn-start {
+  padding: 14px 40px;
+  background: transparent;
+  border: 2px solid var(--cyan);
+  color: var(--cyan);
+  font-family: 'Orbitron', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: all 0.2s;
+  box-shadow: 0 0 20px rgba(0,245,212,0.1);
+  margin-top: 8px;
+}
+.btn-start:hover {
+  background: rgba(0,245,212,0.1);
+  box-shadow: 0 0 30px rgba(0,245,212,0.3);
+}
+
+/* ── SIDEBAR ────────────────────── */
+.sidebar {
+  width: 320px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sidebar-section {
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.section-label {
+  font-size: 10px;
+  letter-spacing: 3px;
+  color: var(--dim);
+  text-transform: uppercase;
+  margin-bottom: 14px;
+}
+
+/* Result display */
+.result-display {
+  text-align: center;
+  padding: 20px 0 10px;
+}
+
+.result-ring {
+  width: 120px; height: 120px;
+  border-radius: 50%;
+  margin: 0 auto 16px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid var(--dim);
+  transition: border-color 0.4s, box-shadow 0.4s;
+}
+
+.result-ring.ok {
+  border-color: var(--cyan);
+  box-shadow: 0 0 30px rgba(0,245,212,0.3), inset 0 0 30px rgba(0,245,212,0.05);
+}
+.result-ring.defective {
+  border-color: var(--red);
+  box-shadow: 0 0 30px rgba(255,45,85,0.4), inset 0 0 30px rgba(255,45,85,0.08);
+  animation: ring-pulse 0.8s ease-in-out infinite alternate;
+}
+@keyframes ring-pulse {
+  from { box-shadow: 0 0 20px rgba(255,45,85,0.3), inset 0 0 20px rgba(255,45,85,0.05); }
+  to   { box-shadow: 0 0 50px rgba(255,45,85,0.6), inset 0 0 40px rgba(255,45,85,0.12); }
+}
+
+.result-ring .pct {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 30px;
+  font-weight: 900;
+  color: #fff;
+  line-height: 1;
+}
+.result-ring .pct-unit {
+  font-size: 12px;
+  color: var(--dim);
+  margin-top: 3px;
+  letter-spacing: 1px;
+}
+
+/* SVG progress ring */
+.ring-svg {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  transform: rotate(-90deg);
+}
+.ring-track { fill: none; stroke: rgba(255,255,255,0.04); stroke-width: 3; }
+.ring-fill {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 360;
+  stroke-dashoffset: 360;
+  transition: stroke-dashoffset 0.8s cubic-bezier(0.16,1,0.3,1), stroke 0.4s;
+}
+
+.verdict-label {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  color: var(--dim);
+  transition: color 0.4s;
+}
+.verdict-label.ok { color: var(--cyan); }
+.verdict-label.defective { color: var(--red); }
+
+.verdict-sub {
+  font-size: 11px;
+  color: var(--dim);
+  margin-top: 5px;
+  letter-spacing: 1px;
+}
+
+/* Metric bars */
+.metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.metric-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.metric-header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--dim);
+  letter-spacing: 1px;
+}
+
+.metric-bar {
+  height: 5px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.metric-fill {
+  height: 100%;
+  border-radius: 3px;
+  width: 0%;
+  transition: width 0.8s cubic-bezier(0.16,1,0.3,1);
+}
+
+.mf-texture { background: linear-gradient(90deg, #00f5d4, #0077ff); }
+.mf-edge    { background: linear-gradient(90deg, #ffbe0b, #ff6b35); }
+.mf-color   { background: linear-gradient(90deg, #ff2d55, #ff6b9d); }
+.mf-pattern { background: linear-gradient(90deg, #7b5ea7, #0077ff); }
+
+/* Detection log */
+.log-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.log-entries::-webkit-scrollbar { width: 3px; }
+.log-entries::-webkit-scrollbar-track { background: transparent; }
+.log-entries::-webkit-scrollbar-thumb { background: var(--dim); border-radius: 2px; }
+
+.log-entry {
+  font-size: 11px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  line-height: 1.5;
+  border-left: 2px solid;
+  opacity: 0;
+  transform: translateX(8px);
+  animation: log-in 0.3s forwards;
+}
+@keyframes log-in {
+  to { opacity: 1; transform: translateX(0); }
+}
+.log-entry.warn {
+  background: rgba(255,45,85,0.07);
+  border-color: var(--red);
+  color: #ff8fa3;
+}
+.log-entry.ok {
+  background: rgba(0,245,212,0.06);
+  border-color: var(--cyan);
+  color: #6ef0dd;
+}
+
+/* Controls */
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btn-capture {
+  padding: 13px;
+  background: linear-gradient(135deg, var(--cyan), var(--blue));
+  color: #000;
+  border: none;
+  border-radius: 6px;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  cursor: pointer;
+  transition: opacity 0.2s, transform 0.1s;
+}
+.btn-capture:hover { opacity: 0.9; transform: translateY(-1px); }
+.btn-capture:active { transform: translateY(0); }
+.btn-capture:disabled { opacity: 0.3; cursor: not-allowed; transform: none; }
+
+.btn-scan {
+  padding: 13px;
+  background: transparent;
+  color: var(--cyan);
+  border: 1px solid rgba(0,245,212,0.3);
+  border-radius: 6px;
+  font-family: 'Orbitron', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-scan:hover { background: rgba(0,245,212,0.07); border-color: var(--cyan); }
+.btn-scan:disabled { opacity: 0.3; cursor: not-allowed; }
+
+/* Scanning state overlay */
+.scanning-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.scanning-badge.show { display: flex; }
+
+.scanning-ring {
+  width: 80px; height: 80px;
+  border: 3px solid transparent;
+  border-top-color: var(--cyan);
+  border-right-color: rgba(0,245,212,0.3);
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.scanning-text {
+  font-family: 'Orbitron', sans-serif;
+  font-size: 12px;
+  letter-spacing: 3px;
+  color: var(--cyan);
+  text-shadow: 0 0 10px var(--cyan);
+}
+
+/* Bottom bar */
+.cam-info {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  gap: 20px;
+  font-size: 11px;
+  color: rgba(0,245,212,0.6);
+  letter-spacing: 1px;
+}
+
+.cam-info span {
+  padding: 4px 12px;
+  background: rgba(0,0,0,0.6);
+  border: 1px solid rgba(0,245,212,0.15);
+  border-radius: 20px;
+  backdrop-filter: blur(4px);
+}
+
+/* ── RESPONSIVE ─────────────────── */
+@media (max-width: 700px) {
+  .layout { flex-direction: column; }
+  .sidebar { width: 100%; height: auto; flex-shrink: 0; }
+  .camera-section { min-height: 300px; }
+  .sidebar-section:nth-child(2) { display: none; }
+}
+
+/* Permission denied state */
+.perm-denied {
+  color: var(--red);
+  font-size: 13px;
+  letter-spacing: 1px;
+  text-align: center;
+  line-height: 1.8;
+}
+</style>
+</head>
+<body>
+
+<!-- HEADER -->
+<header>
+  <div class="logo">
+    <div class="logo-mark">🧵</div>
+    <div class="logo-text">Fabric<span>Scan</span></div>
+  </div>
+  <div class="header-status">
+    <div class="status-dot" id="status-dot"></div>
+    <span id="status-text">OFFLINE</span>
+  </div>
+</header>
+
+<!-- MAIN LAYOUT -->
+<div class="layout">
+
+  <!-- CAMERA SECTION -->
+  <div class="camera-section">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+
+    <!-- Corners -->
+    <div class="corner corner-tl"></div>
+    <div class="corner corner-tr"></div>
+    <div class="corner corner-bl"></div>
+    <div class="corner corner-br"></div>
+
+    <!-- Grid -->
+    <div class="cam-grid" id="cam-grid"></div>
+
+    <!-- Scan line -->
+    <div class="scan-line" id="scan-line"></div>
+
+    <!-- Defect canvas overlay -->
+    <canvas class="defect-overlay" id="defect-canvas"></canvas>
+
+    <!-- Scanning badge -->
+    <div class="scanning-badge" id="scanning-badge">
+      <div class="scanning-ring"></div>
+      <div class="scanning-text">ANALYZING...</div>
+    </div>
+
+    <!-- Placeholder -->
+    <div class="cam-placeholder" id="placeholder">
+      <div class="icon">📷</div>
+      <div class="msg">FABRIC SCANNER READY<br>Point camera at fabric to detect defects</div>
+      <button class="btn-start" id="btn-start" onclick="startCamera()">
+        ▶ START SCANNER
+      </button>
+    </div>
+
+    <!-- Camera info bar -->
+    <div class="cam-info" id="cam-info" style="display:none;">
+      <span id="info-res">--</span>
+      <span id="info-fps">-- FPS</span>
+      <span id="info-mode">READY</span>
+    </div>
+  </div>
+
+  <!-- SIDEBAR -->
+  <div class="sidebar">
+
+    <!-- Result -->
+    <div class="sidebar-section">
+      <div class="section-label">▸ Defect Analysis</div>
+      <div class="result-display">
+        <div class="result-ring" id="result-ring">
+          <svg class="ring-svg" viewBox="0 0 140 140">
+            <circle class="ring-track" cx="70" cy="70" r="57"/>
+            <circle class="ring-fill" id="ring-fill" cx="70" cy="70" r="57"/>
+          </svg>
+          <div>
+            <div class="pct" id="pct-value">--</div>
+            <div class="pct-unit">DEFECT %</div>
+          </div>
+        </div>
+        <div class="verdict-label" id="verdict-label">AWAITING SCAN</div>
+        <div class="verdict-sub" id="verdict-sub">Point camera at fabric</div>
+      </div>
+    </div>
+
+    <!-- Metrics -->
+    <div class="sidebar-section">
+      <div class="section-label">▸ Metrics</div>
+      <div class="metrics">
+        <div class="metric-row">
+          <div class="metric-header"><span>TEXTURE</span><span id="m-texture">0%</span></div>
+          <div class="metric-bar"><div class="metric-fill mf-texture" id="mf-texture"></div></div>
+        </div>
+        <div class="metric-row">
+          <div class="metric-header"><span>EDGE / TEAR</span><span id="m-edge">0%</span></div>
+          <div class="metric-bar"><div class="metric-fill mf-edge" id="mf-edge"></div></div>
+        </div>
+        <div class="metric-row">
+          <div class="metric-header"><span>COLOR STAIN</span><span id="m-color">0%</span></div>
+          <div class="metric-bar"><div class="metric-fill mf-color" id="mf-color"></div></div>
+        </div>
+        <div class="metric-row">
+          <div class="metric-header"><span>PATTERN BREAK</span><span id="m-pattern">0%</span></div>
+          <div class="metric-bar"><div class="metric-fill mf-pattern" id="mf-pattern"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Log -->
+    <div class="sidebar-section" style="flex:1; overflow:hidden; display:flex; flex-direction:column;">
+      <div class="section-label">▸ Detection Log</div>
+      <div class="log-entries" id="log-entries">
+        <div class="log-entry ok">System initialized. Awaiting fabric input.</div>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="sidebar-section">
+      <div class="section-label">▸ Controls</div>
+      <div class="controls">
+        <button class="btn-capture" id="btn-capture" onclick="captureAndAnalyze()" disabled>
+          ⚡ SCAN NOW
+        </button>
+        <button class="btn-scan" id="btn-auto" onclick="toggleAutoScan()" disabled>
+          ◉ AUTO-SCAN: OFF
+        </button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ── State ──────────────────────────────────────
+const state = {
+  streaming: false,
+  autoScan: false,
+  autoInterval: null,
+  frameCount: 0,
+  lastFpsTime: Date.now(),
+  fps: 0,
+  scanning: false
+};
+
+// ── DOM refs ────────────────────────────────────
+const video       = document.getElementById('video');
+const canvas      = document.getElementById('canvas');
+const defCanvas   = document.getElementById('defect-canvas');
+const placeholder = document.getElementById('placeholder');
+const scanLine    = document.getElementById('scan-line');
+const camGrid     = document.getElementById('cam-grid');
+const scanBadge   = document.getElementById('scanning-badge');
+
+// ── Start camera ────────────────────────────────
+async function startCamera() {
+  const btn = document.getElementById('btn-start');
+  btn.textContent = 'REQUESTING PERMISSION...';
+  btn.disabled = true;
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      },
+      audio: false
+    });
+
+    video.srcObject = stream;
+    video.onloadedmetadata = () => {
+      canvas.width  = video.videoWidth;
+      canvas.height = video.videoHeight;
+      defCanvas.width  = video.videoWidth  || 1280;
+      defCanvas.height = video.videoHeight || 720;
+
+      document.getElementById('info-res').textContent =
+        `${video.videoWidth}×${video.videoHeight}`;
+
+      placeholder.style.display = 'none';
+      document.getElementById('cam-info').style.display = 'flex';
+      camGrid.classList.add('show');
+
+      state.streaming = true;
+      document.getElementById('btn-capture').disabled = false;
+      document.getElementById('btn-auto').disabled = false;
+      document.getElementById('status-dot').classList.add('live');
+      document.getElementById('status-text').textContent = 'LIVE';
+
+      addLog('Camera stream active. Ready to scan.', 'ok');
+      updateFps();
+    };
+
+  } catch (err) {
+    placeholder.innerHTML = `
+      <div class="icon">🚫</div>
+      <div class="perm-denied">
+        CAMERA PERMISSION DENIED<br><br>
+        Please allow camera access in<br>your browser settings and reload.
+      </div>
+    `;
+    addLog('Camera permission denied: ' + err.message, 'warn');
+  }
+}
+
+// ── FPS counter ─────────────────────────────────
+function updateFps() {
+  if (!state.streaming) return;
+  state.frameCount++;
+  const now = Date.now();
+  if (now - state.lastFpsTime >= 1000) {
+    state.fps = state.frameCount;
+    state.frameCount = 0;
+    state.lastFpsTime = now;
+    document.getElementById('info-fps').textContent = state.fps + ' FPS';
+  }
+  requestAnimationFrame(updateFps);
+}
+
+// ── Capture frame ───────────────────────────────
+function captureFrame() {
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+// ── Main analysis ────────────────────────────────
+async function captureAndAnalyze() {
+  if (!state.streaming || state.scanning) return;
+  state.scanning = true;
+
+  // UI: scanning state
+  scanBadge.classList.add('show');
+  scanLine.classList.add('active');
+  document.getElementById('btn-capture').disabled = true;
+  document.getElementById('info-mode').textContent = 'SCANNING';
+
+  await new Promise(r => setTimeout(r, 80)); // let frame render
+
+  const imageData = captureFrame();
+
+  // Slight delay for the scan animation to feel real
+  await new Promise(r => setTimeout(r, 1200));
+
+  const result = analyzeImageData(imageData);
+  renderResult(result);
+  drawDefectMap(imageData, result);
+
+  // Reset UI
+  scanBadge.classList.remove('show');
+  scanLine.classList.remove('active');
+  document.getElementById('btn-capture').disabled = false;
+  document.getElementById('info-mode').textContent = 'READY';
+  state.scanning = false;
+}
+
+// ── Core analysis (pure JS) ──────────────────────
+function analyzeImageData(imageData) {
+  const { data, width, height } = imageData;
+
+  // Convert to grayscale
+  const gray = new Float32Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const r = data[i*4], g = data[i*4+1], b = data[i*4+2];
+    gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  // 1. Texture: local std dev (15x15 window, sampled)
+  const textureScore = computeTextureScore(gray, width, height);
+
+  // 2. Edge ratio (simple Sobel)
+  const { edgeMap, edgeRatio } = computeEdges(gray, width, height);
+
+  // 3. Color anomalies in HSV-like space
+  const { colorMap, colorRatio } = computeColorAnomalies(data, width, height);
+
+  // 4. Pattern uniformity (variance of local means)
+  const patternScore = computePatternScore(gray, width, height);
+
+  // Classify
+  let score = 0;
+  const reasons = [];
+
+  const texNorm = Math.min(textureScore / 28, 1);
+  const edgeNorm = Math.min(edgeRatio / 0.12, 1);
+  const colorNorm = Math.min(colorRatio / 0.10, 1);
+  const patNorm = Math.min(patternScore / 15, 1);
+
+  if (texNorm > 0.4)   { score += 0.30; reasons.push('Texture irregularity detected'); }
+  if (edgeNorm > 0.4)  { score += 0.30; reasons.push('Edge / tear anomaly detected'); }
+  if (colorNorm > 0.4) { score += 0.25; reasons.push('Color / stain anomaly detected'); }
+  if (patNorm > 0.4)   { score += 0.15; reasons.push('Weave pattern disruption'); }
+
+  const defectPct = Math.round(Math.min(score, 1) * 100);
+  const isDefective = score >= 0.3;
+
+  return {
+    defectPct,
+    isDefective,
+    label: isDefective ? 'DEFECTIVE' : 'CLEAR',
+    reasons: reasons.length ? reasons : ['No significant defects found'],
+    metrics: { texNorm, edgeNorm, colorNorm, patNorm },
+    edgeMap,
+    colorMap,
+    width, height
+  };
+}
+
+// ── Texture: local standard deviation ──────────
+function computeTextureScore(gray, w, h) {
+  const wSize = 15, step = 8;
+  const stdVals = [];
+  for (let y = wSize; y < h - wSize; y += step) {
+    for (let x = wSize; x < w - wSize; x += step) {
+      let sum = 0, sum2 = 0, n = 0;
+      for (let dy = -wSize; dy <= wSize; dy += 3) {
+        for (let dx = -wSize; dx <= wSize; dx += 3) {
+          const v = gray[(y+dy)*w+(x+dx)];
+          sum += v; sum2 += v*v; n++;
+        }
+      }
+      const mean = sum / n;
+      const variance = sum2/n - mean*mean;
+      stdVals.push(Math.sqrt(Math.max(variance, 0)));
+    }
+  }
+  if (!stdVals.length) return 0;
+  const mean = stdVals.reduce((a,b) => a+b, 0) / stdVals.length;
+  const variance = stdVals.reduce((a,b) => a + (b-mean)**2, 0) / stdVals.length;
+  return Math.sqrt(variance);
+}
+
+// ── Sobel edge detection ─────────────────────────
+function computeEdges(gray, w, h) {
+  const edgeMap = new Uint8Array(w * h);
+  let edgeCount = 0;
+  const threshold = 40;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const gx =
+        -gray[(y-1)*w+(x-1)] + gray[(y-1)*w+(x+1)] +
+        -2*gray[y*w+(x-1)]   + 2*gray[y*w+(x+1)] +
+        -gray[(y+1)*w+(x-1)] + gray[(y+1)*w+(x+1)];
+      const gy =
+        -gray[(y-1)*w+(x-1)] - 2*gray[(y-1)*w+x] - gray[(y-1)*w+(x+1)] +
+         gray[(y+1)*w+(x-1)] + 2*gray[(y+1)*w+x] + gray[(y+1)*w+(x+1)];
+      const mag = Math.sqrt(gx*gx + gy*gy);
+      if (mag > threshold) { edgeMap[y*w+x] = 1; edgeCount++; }
+    }
+  }
+  return { edgeMap, edgeRatio: edgeCount / (w * h) };
+}
+
+// ── Color anomaly detection ──────────────────────
+function computeColorAnomalies(data, w, h) {
+  const colorMap = new Uint8Array(w * h);
+  const n = w * h;
+
+  // Compute mean saturation and mean brightness
+  let sSum = 0, vSum = 0;
+  const satArr = new Float32Array(n);
+  const valArr = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const r = data[i*4]/255, g = data[i*4+1]/255, b = data[i*4+2]/255;
+    const max = Math.max(r,g,b), min = Math.min(r,g,b);
+    satArr[i] = max === 0 ? 0 : (max - min) / max;
+    valArr[i] = max;
+    sSum += satArr[i];
+    vSum += valArr[i];
+  }
+
+  const sMean = sSum / n, vMean = vSum / n;
+  let sVar = 0, vVar = 0;
+  for (let i = 0; i < n; i++) {
+    sVar += (satArr[i] - sMean) ** 2;
+    vVar += (valArr[i] - vMean) ** 2;
+  }
+  const sStd = Math.sqrt(sVar / n);
+  const vStd = Math.sqrt(vVar / n);
+
+  let anomalyCount = 0;
+  for (let i = 0; i < n; i++) {
+    const sAnom = Math.abs(satArr[i] - sMean) > 2.5 * sStd;
+    const vAnom = Math.abs(valArr[i] - vMean) > 2.5 * vStd;
+    if (sAnom || vAnom) { colorMap[i] = 1; anomalyCount++; }
+  }
+
+  return { colorMap, colorRatio: anomalyCount / n };
+}
+
+// ── Pattern uniformity ───────────────────────────
+function computePatternScore(gray, w, h) {
+  const block = 32, step = block;
+  const means = [];
+  for (let y = 0; y < h - block; y += step) {
+    for (let x = 0; x < w - block; x += step) {
+      let sum = 0, count = 0;
+      for (let dy = 0; dy < block; dy += 4) {
+        for (let dx = 0; dx < block; dx += 4) {
+          sum += gray[(y+dy)*w+(x+dx)];
+          count++;
+        }
+      }
+      means.push(sum / count);
+    }
+  }
+  if (!means.length) return 0;
+  const avg = means.reduce((a,b)=>a+b,0)/means.length;
+  const variance = means.reduce((a,b)=>a+(b-avg)**2,0)/means.length;
+  return Math.sqrt(variance);
+}
+
+// ── Draw defect heat map on overlay canvas ───────
+function drawDefectMap(imageData, result) {
+  const dctx = defCanvas.getContext('2d');
+  const { width: w, height: h } = imageData;
+  dctx.clearRect(0, 0, defCanvas.width, defCanvas.height);
+
+  if (!result.isDefective) return;
+
+  const { edgeMap, colorMap } = result;
+
+  // Draw colored defect pixels
+  const imgD = dctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    if (edgeMap[i]) {
+      imgD.data[i*4]   = 255;
+      imgD.data[i*4+1] = 45;
+      imgD.data[i*4+2] = 85;
+      imgD.data[i*4+3] = 160;
+    } else if (colorMap[i]) {
+      imgD.data[i*4]   = 255;
+      imgD.data[i*4+1] = 190;
+      imgD.data[i*4+2] = 11;
+      imgD.data[i*4+3] = 120;
+    }
+  }
+
+  // Draw to temp canvas then scale to defCanvas
+  const tmp = document.createElement('canvas');
+  tmp.width = w; tmp.height = h;
+  tmp.getContext('2d').putImageData(imgD, 0, 0);
+  dctx.drawImage(tmp, 0, 0, defCanvas.width, defCanvas.height);
+}
+
+// ── Render result to sidebar ─────────────────────
+function renderResult(result) {
+  const { defectPct, isDefective, label, reasons, metrics } = result;
+
+  // Ring
+  const ring = document.getElementById('result-ring');
+  const fill = document.getElementById('ring-fill');
+  const circumference = 2 * Math.PI * 57; // r=57
+
+  ring.className = 'result-ring ' + (isDefective ? 'defective' : 'ok');
+  document.getElementById('pct-value').textContent = defectPct;
+
+  const offset = circumference - (defectPct / 100) * circumference;
+  fill.style.strokeDasharray = circumference;
+  fill.style.strokeDashoffset = offset;
+  fill.style.stroke = isDefective ? '#ff2d55' : '#00f5d4';
+
+  // Verdict
+  const vl = document.getElementById('verdict-label');
+  vl.textContent = label;
+  vl.className = 'verdict-label ' + (isDefective ? 'defective' : 'ok');
+  document.getElementById('verdict-sub').textContent =
+    isDefective ? 'Defects detected in fabric' : 'Fabric appears uniform';
+
+  // Metrics
+  setMetric('texture', metrics.texNorm);
+  setMetric('edge',    metrics.edgeNorm);
+  setMetric('color',   metrics.colorNorm);
+  setMetric('pattern', metrics.patNorm);
+
+  // Log
+  const log = document.getElementById('log-entries');
+  const ts = new Date().toLocaleTimeString('en', {hour12: false});
+  reasons.forEach((r, i) => {
+    const el = document.createElement('div');
+    el.className = 'log-entry ' + (isDefective ? 'warn' : 'ok');
+    el.style.animationDelay = (i * 80) + 'ms';
+    el.textContent = `[${ts}] ${r}`;
+    log.prepend(el);
+  });
+
+  // Trim log
+  while (log.children.length > 12) log.removeChild(log.lastChild);
+}
+
+function setMetric(name, norm) {
+  const pct = Math.round(norm * 100);
+  document.getElementById('m-' + name).textContent = pct + '%';
+  document.getElementById('mf-' + name).style.width = pct + '%';
+}
+
+function addLog(msg, type) {
+  const log = document.getElementById('log-entries');
+  const el = document.createElement('div');
+  el.className = 'log-entry ' + type;
+  el.textContent = msg;
+  log.prepend(el);
+  while (log.children.length > 12) log.removeChild(log.lastChild);
+}
+
+// ── Auto-scan toggle ─────────────────────────────
+function toggleAutoScan() {
+  state.autoScan = !state.autoScan;
+  const btn = document.getElementById('btn-auto');
+
+  if (state.autoScan) {
+    btn.textContent = '◉ AUTO-SCAN: ON';
+    btn.style.color = '#ff2d55';
+    btn.style.borderColor = '#ff2d55';
+    state.autoInterval = setInterval(() => {
+      if (!state.scanning) captureAndAnalyze();
+    }, 4000);
+    addLog('Auto-scan enabled (every 4s)', 'ok');
+  } else {
+    btn.textContent = '◉ AUTO-SCAN: OFF';
+    btn.style.color = '';
+    btn.style.borderColor = '';
+    clearInterval(state.autoInterval);
+    addLog('Auto-scan disabled', 'ok');
+  }
+}
+
+// ── Auto-start if already permitted ─────────────
+navigator.permissions?.query({ name: 'camera' }).then(p => {
+  if (p.state === 'granted') startCamera();
+});
+</script>
+</body>
+</html>
